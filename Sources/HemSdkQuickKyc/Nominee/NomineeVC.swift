@@ -1597,10 +1597,17 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
          licenceLbl1, licenceLbl2, licenceLbl3                       // shown only for Driving Licence / Passport
         ].forEach { markMandatory($0) }
 
-        // Guardian fields (shown only when the nominee is a minor) – Name and DOB only
+        // Guardian fields (shown only when the nominee is a minor) – Name, DOB and,
+        // for Driving Licence / Passport, the expiry date (same as the nominee)
         [minorNameLbl1, minorNameLbl2, minorNameLbl3,
-         guardianDobLbl1, guardianDobLbl2, guardianDobLbl3
+         guardianDobLbl1, guardianDobLbl2, guardianDobLbl3,
+         guardianlicenceLbl1, guardianlicenceLbl2, guardianlicenceLbl3
         ].forEach { markMandatory($0) }
+
+        // Guardian expiry fields had the placeholder "Enter Nominee Name" – use the nominee's
+        let datePlaceholder = licenceDatefield1.placeholder ?? "Select Date"
+        [guardianlicenceDatefield1, guardianlicenceDatefield2, guardianlicenceDatefield3]
+            .forEach { $0?.placeholder = datePlaceholder }
     }
 
     func calculateAge(from dob: String) -> Int? {
@@ -4228,6 +4235,42 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
     }
     /// PAN check for a nominee / guardian Document ID.
     /// Blank is allowed; if something is entered for document type PAN it must look like ABCDE1234F.
+    /// Required Document ID length for the selected type (nil = no length rule, e.g. Aadhaar)
+    func documentIdLength(for type: String?) -> (length: Int, name: String)? {
+        let t = (type ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+        if t == "PAN" { return (10, "PAN") }
+        if t == "PASSPORT" { return (9, "Passport") }
+        if t.hasPrefix("DRIVING LICEN") { return (16, "Driving Licence") }   // Licence / License
+        return nil
+    }
+
+    /// Length check for a nominee / guardian Document ID. Blank is allowed (same as the PAN rule).
+    func documentIdLengthError(type: String?, id: String?) -> String? {
+        // Aadhaar: field shows "XXXX XXXX 1234" – the user types only the last 4 digits
+        if (type ?? "").trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("AADHAAR") {
+            let digits = (id ?? "").filter { $0.isASCII && $0.isNumber }
+            guard !digits.isEmpty else { return nil }                 // blank is allowed
+            return digits.count == 4 ? nil : "Please enter the last 4 digits of the Aadhaar number"
+        }
+        guard let rule = documentIdLength(for: type) else { return nil }
+        let value = (id ?? "").trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty, value.count != rule.length else { return nil }
+        return "\(rule.name) number must be \(rule.length) characters"
+    }
+
+    /// Document type that belongs to a Document ID text field
+    func documentType(forIdField field: UITextField) -> String? {
+        switch field {
+        case documentId1: return nomineedocumentType1
+        case documentId2: return nomineedocumentType2
+        case documentId3: return nomineedocumentType3
+        case guardianIdTxt1: return guardiandocumentType1
+        case guardianIdTxt2: return guardiandocumentType2
+        case guardianIdTxt3: return guardiandocumentType3
+        default: return nil
+        }
+    }
+
     func panFormatError(type: String?, id: String?) -> String? {
         guard (type ?? "").trimmingCharacters(in: .whitespaces).uppercased() == "PAN" else { return nil }
         let pan = (id ?? "").trimmingCharacters(in: .whitespaces).uppercased()
@@ -4250,6 +4293,10 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
             // Document type PAN: ID may be left blank, but if entered it must be a valid PAN
             if let panError = panFormatError(type: nomineedocumentType1, id: documentId1.text) {
                 showAlert(message: "Nominee 1: \(panError)")
+                return false
+            }
+            if let lengthError = documentIdLengthError(type: nomineedocumentType1, id: documentId1.text) {
+                showAlert(message: "Nominee 1: \(lengthError)")
                 return false
             }
             // Check required fields
@@ -4395,6 +4442,17 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
                     showAlert(message: "Guardian of Nominee 1: \(panError)")
                     return false
                 }
+                if let lengthError = documentIdLengthError(type: guardiandocumentType1, id: guardianIdTxt1.text) {
+                    showAlert(message: "Guardian of Nominee 1: \(lengthError)")
+                    return false
+                }
+                // Licence / passport expiry date – same rule as the nominee
+                if (guardiandocumentType1 == "Driving Licence" || guardiandocumentType1 == "Passport")
+                    && !(guardianIdTxt1.text ?? "").isEmpty
+                    && (guardianlicenceDatefield1.text ?? "").isEmpty {
+                    showAlert(message: "Guardian of Nominee 1: Please select licence expiry date")
+                    return false
+                }
                 // Optional fields – checked only if the user filled them
                 if let mobile = guardianMobileTxt1.text, !mobile.isEmpty, mobile.count != 10 {
                     showAlert(message: "Please enter a valid 10-digit mobile number for guardian")
@@ -4425,6 +4483,10 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
             // Document type PAN: ID may be left blank, but if entered it must be a valid PAN
             if let panError = panFormatError(type: nomineedocumentType2, id: documentId2.text) {
                 showAlert(message: "Nominee 2: \(panError)")
+                return false
+            }
+            if let lengthError = documentIdLengthError(type: nomineedocumentType2, id: documentId2.text) {
+                showAlert(message: "Nominee 2: \(lengthError)")
                 return false
             }
             // Check required fields
@@ -4564,6 +4626,17 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
                     showAlert(message: "Guardian of Nominee 2: \(panError)")
                     return false
                 }
+                if let lengthError = documentIdLengthError(type: guardiandocumentType2, id: guardianIdTxt2.text) {
+                    showAlert(message: "Guardian of Nominee 2: \(lengthError)")
+                    return false
+                }
+                // Licence / passport expiry date – same rule as the nominee
+                if (guardiandocumentType2 == "Driving Licence" || guardiandocumentType2 == "Passport")
+                    && !(guardianIdTxt2.text ?? "").isEmpty
+                    && (guardianlicenceDatefield2.text ?? "").isEmpty {
+                    showAlert(message: "Guardian of Nominee 2: Please select licence expiry date")
+                    return false
+                }
                 // Optional fields – checked only if the user filled them
                 if let mobile = guardianMobileTxt2.text, !mobile.isEmpty, mobile.count != 10 {
                     showAlert(message: "Please enter a valid 10-digit mobile number for guardian")
@@ -4594,6 +4667,10 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
             // Document type PAN: ID may be left blank, but if entered it must be a valid PAN
             if let panError = panFormatError(type: nomineedocumentType3, id: documentId3.text) {
                 showAlert(message: "Nominee 3: \(panError)")
+                return false
+            }
+            if let lengthError = documentIdLengthError(type: nomineedocumentType3, id: documentId3.text) {
+                showAlert(message: "Nominee 3: \(lengthError)")
                 return false
             }
             // Check required fields
@@ -4734,6 +4811,17 @@ class NomineeVC: UIViewController, @MainActor SelectionDelegate, @MainActor Vert
                     showAlert(message: "Guardian of Nominee 3: \(panError)")
                     return false
                 }
+                if let lengthError = documentIdLengthError(type: guardiandocumentType3, id: guardianIdTxt3.text) {
+                    showAlert(message: "Guardian of Nominee 3: \(lengthError)")
+                    return false
+                }
+                // Licence / passport expiry date – same rule as the nominee
+                if (guardiandocumentType3 == "Driving Licence" || guardiandocumentType3 == "Passport")
+                    && !(guardianIdTxt3.text ?? "").isEmpty
+                    && (guardianlicenceDatefield3.text ?? "").isEmpty {
+                    showAlert(message: "Guardian of Nominee 3: Please select licence expiry date")
+                    return false
+                }
                 // Optional fields – checked only if the user filled them
                 if let mobile = guardianMobileTxt3.text, !mobile.isEmpty, mobile.count != 10 {
                     showAlert(message: "Please enter a valid 10-digit mobile number for guardian")
@@ -4798,8 +4886,11 @@ extension NomineeVC: UITextFieldDelegate {
         }
         
         
-        if textField == documentId1 || textField == documentId2 || textField == documentId3{
-            if self.nomineedocumentType1 == "Aadhaar" || self.nomineedocumentType2 == "Aadhaar" || self.nomineedocumentType3 == "Aadhaar"{
+        if textField == documentId1 || textField == documentId2 || textField == documentId3
+            || textField == guardianIdTxt1 || textField == guardianIdTxt2 || textField == guardianIdTxt3 {
+            // Guardian ID fields get the same "XXXX XXXX 1234" Aadhaar input as the nominee's
+            // Use the type of THIS nominee's / guardian's field (before: any nominee with Aadhaar made all ID fields Aadhaar)
+            if documentType(forIdField: textField) == "Aadhaar" {
 //                guard textField == aadhaarLast4TextField else {
 //                        return true
 //                    }
@@ -4859,6 +4950,24 @@ extension NomineeVC: UITextFieldDelegate {
             }
         }
         
+        
+        // % of Share: digits only, at most 3 digits and never more than 100
+        if textField == shareTxt1 || textField == shareTxt2 || textField == shareTxt3 {
+            if string.isEmpty { return true }                         // backspace / delete
+            guard string.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+            let currentText = textField.text ?? ""
+            guard let textRange = Range(range, in: currentText) else { return false }
+            let updated = currentText.replacingCharacters(in: textRange, with: string)
+            guard updated.count <= 3, let value = Int(updated), value <= 100 else { return false }
+            return true
+        }
+        
+        // Document ID: no more characters than allowed for PAN (10) / Passport (9) / Driving Licence (16)
+        if let rule = documentIdLength(for: documentType(forIdField: textField)), !string.isEmpty {
+            let currentText = textField.text ?? ""
+            let newLength = currentText.count + string.count - range.length
+            if newLength > rule.length { return false }
+        }
         
         // Handle mobile number fields - only digits, max 10 digits
         if textField == nomineeMobile1 || textField == nomineeMobile2 || textField == nomineeMobile3 ||

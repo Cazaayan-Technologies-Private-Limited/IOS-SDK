@@ -56,10 +56,10 @@ public class T5Launcher {
     
     // Change this before building the SDK.
     // UAT:
-    private static let environment: SDKEnvironment = .uat
+//    private static let environment: SDKEnvironment = .uat
 
     // For LIVE SDK, change to:
-//     private static let environment: SDKEnvironment = .live
+     private static let environment: SDKEnvironment = .live
 
     static let baseURL: String = environment.baseURL
 

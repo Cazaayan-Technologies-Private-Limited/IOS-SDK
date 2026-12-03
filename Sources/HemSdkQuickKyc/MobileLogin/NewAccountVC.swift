@@ -414,7 +414,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
             "OTP": ""
         ]
         
+        NewAccountVC.logApiRequest(name: firstApiUrl, parameters: parameters)
         apiCall(url: firstApiUrl, method: "POST", parameters: parameters, view: self.view,loaderText: "please wait...") { result in
+            NewAccountVC.logApiResult(name: firstApiUrl, result: result)
             switch result {
             case .success(let jsonResponse):
                 print("Login Response: \(jsonResponse)")
@@ -462,7 +464,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
         
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         
+        NewAccountVC.logHTTPRequest(name: "InitiateLogin", request: request)
         URLSession.shared.dataTask(with: request) { data, response, error in
+            NewAccountVC.logHTTPResponse(name: "InitiateLogin", request: request, data: data, response: response, error: error)
             
             print("-------- INITIATE LOGIN API --------")
             
@@ -514,7 +518,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
         
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         
+        NewAccountVC.logHTTPRequest(name: "ValidateTxnId", request: request)
         URLSession.shared.dataTask(with: request) { data, response, error in
+            NewAccountVC.logHTTPResponse(name: "ValidateTxnId", request: request, data: data, response: response, error: error)
             
             print("-------- VALIDATE TXN API --------")
             
@@ -589,7 +595,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
         
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         
+        NewAccountVC.logHTTPRequest(name: "CheckMobileNumberExists", request: request)
         URLSession.shared.dataTask(with: request) { data, response, error in
+            NewAccountVC.logHTTPResponse(name: "CheckMobileNumberExists", request: request, data: data, response: response, error: error)
             
             print("-------- Check MobileNumber Exists API --------")
             
@@ -684,7 +692,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
             }
         }
         print(parameters)
+        NewAccountVC.logApiRequest(name: fifthUrl, parameters: parameters)
         apiCall(url: fifthUrl, method: "POST", parameters: parameters, view: self.view) { result in
+            NewAccountVC.logApiResult(name: fifthUrl, result: result)
             switch result {
             case .success(let jsonResponse):
                 print("5th api Response: \(jsonResponse)")
@@ -785,7 +795,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
                 let sixthUrl = "ActiveApplication/GetActiveApplicationCL"
                 
                 // API call
+                NewAccountVC.logApiRequest(name: sixthUrl, parameters: parameters)
                 apiCall(url: sixthUrl, method: "POST", parameters: parameters, view: self.view) { result in
+                    NewAccountVC.logApiResult(name: sixthUrl, result: result)
                     switch result {
                     case .success(let jsonResponse):
                         print("SIXTHAPI Response::: \(jsonResponse)")
@@ -1087,7 +1099,9 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
         
         print(parameters)
         
+        NewAccountVC.logApiRequest(name: apiUrlString, parameters: parameters as [String : Any])
         apiCall(url: apiUrlString, method: "POST", parameters: parameters as [String : Any], view: self.view) { [self] result in
+            NewAccountVC.logApiResult(name: apiUrlString, result: result)
             switch result {
             case .success(let jsonResponse):
                 print("4TH Response: \(jsonResponse)")
@@ -1726,3 +1740,74 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
 //        }
 //    }
 //}
+
+// MARK: - API logging (request + response for every API on this screen)
+extension NewAccountVC {
+
+    /// Pretty JSON text of a dictionary / Data, or the raw text if it is not JSON
+    nonisolated static func prettyJSON(_ object: Any?) -> String {
+        guard let object = object else { return "<none>" }
+        if let data = object as? Data {
+            if data.isEmpty { return "<empty>" }
+            if let json = try? JSONSerialization.jsonObject(with: data),
+               let pretty = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: pretty, encoding: .utf8) { return text }
+            return String(data: data, encoding: .utf8) ?? "<\(data.count) bytes, not text>"
+        }
+        if JSONSerialization.isValidJSONObject(object),
+           let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: pretty, encoding: .utf8) { return text }
+        return "\(object)"
+    }
+
+    /// Request of a direct URLSession call
+    nonisolated static func logHTTPRequest(name: String, request: URLRequest) {
+        print("""
+        ⬆️ ===== [\(name)] REQUEST =====
+        URL: \(request.url?.absoluteString ?? "-")
+        Method: \(request.httpMethod ?? "GET")
+        Headers: \(request.allHTTPHeaderFields ?? [:])
+        Body:
+        \(prettyJSON(request.httpBody))
+        ==============================
+        """)
+    }
+
+    /// Response of a direct URLSession call (also logs network errors)
+    nonisolated static func logHTTPResponse(name: String, request: URLRequest, data: Data?, response: URLResponse?, error: Error?) {
+        let http = response as? HTTPURLResponse
+        var text = """
+        ⬇️ ===== [\(name)] RESPONSE =====
+        URL: \(request.url?.absoluteString ?? "-")
+        Status Code: \(http.map { String($0.statusCode) } ?? "no response")
+        """
+        if let error = error {
+            let ns = error as NSError
+            text += "\nError: \(ns.domain) \(ns.code) – \(ns.localizedDescription)"
+        }
+        text += "\nBody:\n\(prettyJSON(data))\n=============================="
+        print(text)
+    }
+
+    /// Request of a call made through apiCall()
+    nonisolated static func logApiRequest(name: String, parameters: [String: Any]) {
+        print("""
+        ⬆️ ===== [\(name)] REQUEST =====
+        URL: .../\(name)
+        Body:
+        \(prettyJSON(parameters))
+        ==============================
+        """)
+    }
+
+    /// Result of a call made through apiCall()
+    nonisolated static func logApiResult<E: Error>(name: String, result: Result<[String: Any], E>) {
+        switch result {
+        case .success(let json):
+            print("⬇️ ===== [\(name)] RESPONSE =====\n\(prettyJSON(json))\n==============================")
+        case .failure(let error):
+            let ns = error as NSError
+            print("⬇️ ===== [\(name)] FAILED =====\n\(ns.domain) \(ns.code) – \(ns.localizedDescription)\n==============================")
+        }
+    }
+}
