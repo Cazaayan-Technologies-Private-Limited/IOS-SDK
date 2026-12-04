@@ -503,7 +503,8 @@ extension MobileOTPVC{
             "DPBrokerCode": "",
             "ReferEarnClientId": "",
             "IPAddress": "1",
-            "SessionId": ""
+            "SessionId": "",
+            "IsGoogleEmail": "N"
         ]
         
         // Iterate through the dictionary and replace empty strings with nil

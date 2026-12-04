@@ -1087,7 +1087,8 @@ class NewAccountVC: UIViewController, UITextFieldDelegate,@MainActor mobileOtpDe
             "ReferEarnClientId": "",
             "IPAddress": "1",
             "SessionId": "",
-            "IsMobileOTPBypass": "Y"
+            "IsMobileOTPBypass": "Y",
+            "IsGoogleEmail": "N"
         ]
         
         // Iterate through the dictionary and replace empty strings with nil

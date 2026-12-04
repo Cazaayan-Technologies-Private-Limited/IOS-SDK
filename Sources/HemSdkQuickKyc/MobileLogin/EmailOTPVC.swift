@@ -398,7 +398,8 @@ class EmailOTPVC: UIViewController, UITextFieldDelegate{
             "UserName":"SDSFD",
             "EmailRelation":"SELF",
             "MobileRelation":"SELF",
-            "MobileNumber":phoneNumber
+            "MobileNumber":phoneNumber,
+            "IsGoogleEmail": "N"
         ]
         
         for (key, value) in parameters {

@@ -263,15 +263,28 @@ class EmailIdVC: UIViewController, @MainActor EmailOTPDelegate, UITextFieldDeleg
 
             if let error = error {
                 print("Google Sign-In error: \(error.localizedDescription)")
+                let nsError = error as NSError
+                if nsError.domain == kGIDSignInErrorDomain,
+                   nsError.code == GIDSignInError.Code.canceled.rawValue {
+                    self.showAlert(message: "Google Sign-In was cancelled. Please try again or enter your Email ID.")
+                } else {
+                    self.showAlert(message: "Unable to sign in with Google. Please try again or enter your Email ID.")
+                }
                 return
             }
 
             guard let user = result?.user else {
                 print("No Google user found")
+                self.showAlert(message: "No Google account found. Please try again or enter your Email ID.")
                 return
             }
 
             let email = user.profile?.email ?? ""
+            if email.isEmpty {
+                print("Google account has no email")
+                self.showAlert(message: "Unable to get the Email ID from your Google account. Please try again or enter your Email ID.")
+                return
+            }
             self.saveEmail(email)
 
             self.UserCreationDetails(EmailID: email,decodedString: decodedString ?? "" )
@@ -334,7 +347,8 @@ class EmailIdVC: UIViewController, @MainActor EmailOTPDelegate, UITextFieldDeleg
             "UserName":"SDSFD",
             "EmailRelation":"SELF",
             "MobileRelation":"SELF",
-            "MobileNumber":phoneNumber
+            "MobileNumber":phoneNumber,
+            "IsGoogleEmail": "Y"
         ]
         
         for (key, value) in parameters {
