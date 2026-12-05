@@ -383,19 +383,26 @@ class signatureVC: UIViewController {
         }
     
     @objc private func saveSignature() {
+        print("========== SIGNATURE UPLOAD: START ==========")
         guard let signatureImage = signatureView.getCroppedSignature(),
               let imageData = signatureImage.jpegData(compressionQuality: 0.8) else {
+            print("[Signature] No signature drawn / image conversion failed")
             showAlert(message: "Please draw your signature first")
             return
         }
 
         // ✅ Use Task — we're @MainActor so no isolation crossing
         Task { @MainActor in
+            print("[Signature] Image size: \(signatureImage.size), JPEG bytes: \(imageData.count)")
             let response = await signatureUploadAsync(imageData: imageData)
             if let response = response {
+                print("[Signature] RESULT: SUCCESS -> closing signature screen")
+                print("========== SIGNATURE UPLOAD: END ==========")
                 self.onSignatureSaved?(signatureImage, response)
                 self.dismiss(animated: true)
             } else {
+                print("[Signature] RESULT: FAILED -> showing 'Upload failed' alert")
+                print("========== SIGNATURE UPLOAD: END ==========")
                 self.showAlert(message: "Upload failed. Please try again.")
             }
         }
@@ -403,8 +410,9 @@ class signatureVC: UIViewController {
 
     // ✅ Renamed to async — no completion closure = no Sendable issue
     func signatureUploadAsync(imageData: Data) async -> [String: Any]? {
+        print("[Signature] ocrCount: \(ocrCount)")
         guard ocrCount <= 3 else {
-            print("OCR attempts exceeded.")
+            print("[Signature] FAIL: OCR attempts exceeded (ocrCount = \(ocrCount))")
             return nil
         }
 
@@ -441,8 +449,13 @@ class signatureVC: UIViewController {
 
         switch result {
         case .success(let json):
-            guard let errorCode = json["ErrorCode"] as? String,
+            let errorCode = json["ErrorCode"] as? String
+            let errorMessage = json["ErrorMessage"] as? String
+            print("[Signature] Response ErrorCode: \(errorCode ?? "nil")")
+            print("[Signature] Response ErrorMessage: \(errorMessage ?? "nil")")
+            guard let errorCode = errorCode,
                   errorCode == "000000" else {
+                print("[Signature] FAIL: ErrorCode is not 000000 -> treated as failure")
                 return nil
             }
             print("Signature upload successful")
@@ -450,7 +463,10 @@ class signatureVC: UIViewController {
             return json   // ✅ Returned directly — no boundary crossing at all
 
         case .failure(let error):
+            let nsError = error as NSError
             print("Upload failed: \(error.localizedDescription)")
+            print("[Signature] FAIL: domain = \(nsError.domain), code = \(nsError.code)")
+            print("[Signature] FAIL: userInfo = \(nsError.userInfo)")
             return nil
         }
     }
@@ -477,9 +493,11 @@ class signatureVC: UIViewController {
                 }
             }
         ) else {
+            print("[Signature] FAIL: No UserID / SessionID / decode value in CoreData (MobileUser)")
             return .failure(NSError(domain: "", code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "No UserID or SessionID"]))
         }
+        print("[Signature] CoreData UserId: \(userId), SessionId: \(sessionID)")
 
         LoaderView.shared.startLoader(in: loaderView, withText: loaderText)
         defer { LoaderView.shared.stopLoader() }
@@ -492,7 +510,10 @@ class signatureVC: UIViewController {
             }
         )
 
+        print("[Signature] TokenId from CoreData: \(tokenId ?? "nil")")
+
         if tokenId == nil {
+            print("[Signature] No token -> calling GenerateToken")
             LoaderView.shared.stopLoader()
             let success: Bool = await withCheckedContinuation(
                 { (continuation: CheckedContinuation<Bool, Never>) in
@@ -504,7 +525,9 @@ class signatureVC: UIViewController {
                     ) { continuation.resume(returning: $0) }
                 }
             )
+            print("[Signature] GenerateToken success: \(success)")
             guard success else {
+                print("[Signature] FAIL: Token generation failed")
                 return .failure(NSError(domain: "", code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Token generation failed"]))
             }
@@ -519,6 +542,7 @@ class signatureVC: UIViewController {
         updatedParameters["TokenId"] = tokenId
 
         guard let url = URL(string: apiEndpoint) else {
+            print("[Signature] FAIL: Invalid URL: \(apiEndpoint)")
             return .failure(NSError(domain: "", code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Invalid URL"]))
         }
@@ -532,17 +556,48 @@ class signatureVC: UIViewController {
             boundary: boundary, filename: fileName, mimeType: mimeType
         )
 
+        print("---------- [Signature] REQUEST ----------")
+        print("URL: \(url.absoluteString)")
+        print("Method: \(request.httpMethod ?? "")")
+        print("Headers: \(request.allHTTPHeaderFields ?? [:])")
+        for key in updatedParameters.keys.sorted() {
+            var valueText = "nil"
+            if let outer = updatedParameters[key], let value = outer {
+                valueText = String(describing: value)
+            }
+            print("  \(key): \(valueText)")
+        }
+        print("File: \(fileName) (\(mimeType)), \(fileData.count) bytes")
+        print("Body size: \(request.httpBody?.count ?? 0) bytes")
+        let startTime = Date()
+
         do {
             // ✅ Pure async — no closure, no Sendable, no race
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request)
+
+            print("---------- [Signature] RESPONSE ----------")
+            print("Time taken: \(String(format: "%.2f", Date().timeIntervalSince(startTime))) s")
+            if let http = response as? HTTPURLResponse {
+                print("HTTP Status: \(http.statusCode)")
+                print("Response Headers: \(http.allHeaderFields)")
+            } else {
+                print("HTTP Status: (not an HTTP response)")
+            }
+            print("Response bytes: \(data.count)")
+            print("Raw Response: \(String(data: data, encoding: .utf8) ?? "<non-UTF8 data>")")
 
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                print("Parsed JSON: \(json)")
                 return .success(json)
             } else {
+                print("[Signature] FAIL: Response is not valid JSON")
                 return .failure(NSError(domain: "", code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Failed to parse JSON"]))
             }
         } catch {
+            print("---------- [Signature] NETWORK ERROR ----------")
+            print("Time taken: \(String(format: "%.2f", Date().timeIntervalSince(startTime))) s")
+            print("Error: \(error)")
             return .failure(error)
         }
     }

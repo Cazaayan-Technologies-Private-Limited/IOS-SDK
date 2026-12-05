@@ -1845,6 +1845,9 @@ class ApplicationStatusVC: UIViewController, @MainActor AadhaarStackDelegate {
                 return
             }
 
+            // IsMobOrWeb: "1" for DDPI eSign, "2" for all other segments
+            let isMobOrWeb = segmentName.trimmingCharacters(in: .whitespaces).uppercased() == "DDPI" ? "1" : "2"
+
             let parameters: [String: Any?] = [
                 "UserId": fetchedUserId,
                 "TokenId": tokenId,
@@ -1852,9 +1855,10 @@ class ApplicationStatusVC: UIViewController, @MainActor AadhaarStackDelegate {
                 "RegId": RegId,
                 "AuthMode": "1",
                 "SegmentName": segmentName,
-                "IsMobOrWeb": "2",
+                "IsMobOrWeb": isMobOrWeb,
                 "DeviceType": "IOS"
             ]
+            print("NSDLEsignRquest SegmentName: \(segmentName), IsMobOrWeb: \(isMobOrWeb)")
 
             let url = "NSDLEsign/NSDLEsignRquest"
             apiCall(url: url, method: "POST", parameters: parameters as [String: Any], view: self.view,loaderText: "processing data for esign,kindly wait until completed...") { result in

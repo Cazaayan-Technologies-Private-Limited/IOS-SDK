@@ -1015,6 +1015,10 @@ class WebviewAutoSubmitVC: UIViewController, WKNavigationDelegate {
     
     var pollingAttempts = 0
     let maxPollingAttempts = 20
+    // DDPI check guards: only one ValidateIsDDPIEsignDone call at a time,
+    // and nothing more once DDPI is completed or the screen is closed.
+    var isCheckingDDPI = false
+    var isDDPIFlowFinished = false
     weak var parentVC: ApplicationStatusVC?
     
     var fetchedUserId: String?
@@ -1158,6 +1162,9 @@ class WebviewAutoSubmitVC: UIViewController, WKNavigationDelegate {
     @objc func closeWebview() {
         if isDDPI, let docId = documentId {
             parentVC?.stopEsignPolling()
+            // Stop this screen's DDPI checks too; ignore any reply still on the way
+            isDDPIFlowFinished = true
+            stopPolling()
         }
         navigationController?.popViewController(animated: true)
     }
@@ -1233,6 +1240,7 @@ class WebviewAutoSubmitVC: UIViewController, WKNavigationDelegate {
     // When eSign posts back to our ReturnURL, that page also contains the XML in
     // input fields. Hide them (values stay readable for extractNSDLResponse()).
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        print("🌐 [Finished] \(webView.url?.absoluteString ?? "nil")")
         guard !ReturnURL.isEmpty,
               let url = webView.url?.absoluteString,
               url.contains(ReturnURL) else { return }
@@ -1371,7 +1379,20 @@ extension WebviewAutoSubmitVC {
         }
     }
     
-    func callDDPIStatusAPI(documentId: String) {
+    func callDDPIStatusAPI(documentId: String, isTokenRetry: Bool = false) {
+        if isDDPIFlowFinished {
+            print("⏭️ DDPI already finished → skip check")
+            return
+        }
+        // Retry after a new token belongs to the same check, so it is not skipped
+        if !isTokenRetry {
+            if isCheckingDDPI {
+                print("⏭️ Previous DDPI check still waiting for reply → skip this round")
+                return
+            }
+            isCheckingDDPI = true
+        }
+
         CoreDataHelper.fetchAndRemoveFirstToken(entityName: "TokenMobile") { [weak self] tokenId in
             guard let self = self else { return }
             
@@ -1386,7 +1407,10 @@ extension WebviewAutoSubmitVC {
                     in: self.view
                 ) { success in
                     if success {
-                        self.callDDPIStatusAPI(documentId: documentId)
+                        self.callDDPIStatusAPI(documentId: documentId, isTokenRetry: true)
+                    } else {
+                        // No call will be made → allow the next timer round to try again
+                        self.isCheckingDDPI = false
                     }
                 }
                 return
@@ -1400,6 +1424,14 @@ extension WebviewAutoSubmitVC {
             print("📤 DDPI API Call")
             
             apiCall(url: url, method: "POST", parameters: parameters, view: self.view, isLoader: false) { result in
+                // Reply (or error) arrived → the next timer round may send a new check
+                self.isCheckingDDPI = false
+
+                if self.isDDPIFlowFinished {
+                    print("⏭️ Late DDPI reply after finish → ignored: \(result)")
+                    return
+                }
+
                 switch result {
                 case .success(let json):
                     print("📩 DDPI Response:", json)
@@ -1492,6 +1524,7 @@ extension WebviewAutoSubmitVC {
                                 print("🔥 DDPI SIGN COMPLETED → Navigate back to ApplicationStatusVC")
                                 
                                 DispatchQueue.main.async {
+                                    self.isDDPIFlowFinished = true
                                     self.stopPolling()
                                     
                                     // ✅ Navigate back to ApplicationStatusVC
@@ -1523,6 +1556,53 @@ extension WebviewAutoSubmitVC {
                 }
             }
         }
+    }
+}
+
+// MARK: - WebView URL logs (print only)
+// These only print what the WebView loads, so the eSign return / error URL
+// can be shared with the web team. They never block or change any page.
+extension WebviewAutoSubmitVC {
+
+    // Called when the server redirects (e.g. 302) to another URL.
+    func webView(_ webView: WKWebView,
+                 didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        print("🌐 [Redirect] \(webView.url?.absoluteString ?? "nil")")
+    }
+
+    // Called with the server's answer for each page: URL + HTTP status.
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+        let url = navigationResponse.response.url?.absoluteString ?? "nil"
+        if let http = navigationResponse.response as? HTTPURLResponse {
+            print("🌐 [Response] \(http.statusCode) \(url) (mainFrame: \(navigationResponse.isForMainFrame))")
+        } else {
+            print("🌐 [Response] \(url) (mainFrame: \(navigationResponse.isForMainFrame))")
+        }
+        decisionHandler(.allow)   // always allow — logging only
+    }
+
+    // Called when the page content starts to show.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        print("🌐 [Loaded] \(webView.url?.absoluteString ?? "nil")")
+    }
+
+    // Called when a page fails before it starts loading (e.g. network / SSL).
+    func webView(_ webView: WKWebView,
+                 didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        let nsError = error as NSError
+        let failingURL = nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String
+        print("🌐 [Failed to start] \(failingURL ?? webView.url?.absoluteString ?? "nil") -> \(nsError.domain) \(nsError.code): \(error.localizedDescription)")
+    }
+
+    // Called when a page fails after it started loading.
+    func webView(_ webView: WKWebView,
+                 didFail navigation: WKNavigation!,
+                 withError error: Error) {
+        let nsError = error as NSError
+        print("🌐 [Failed] \(webView.url?.absoluteString ?? "nil") -> \(nsError.domain) \(nsError.code): \(error.localizedDescription)")
     }
 }
 
