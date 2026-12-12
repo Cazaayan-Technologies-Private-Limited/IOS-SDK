@@ -46,6 +46,9 @@ class EmailOTPVC: UIViewController, UITextFieldDelegate{
     var sessionID : String?
     var phoneNumber : String?
     var relations: [[String: Any]] = []
+    /// true when EmailIdVC already sent the OTP successfully → don't send it again on open
+    var otpAlreadySent = false
+    private var didShowSentMessage = false
     var timer: Timer?
     var remainingSeconds = 60
     var MD5ByteArray = [UInt8]()
@@ -62,7 +65,9 @@ class EmailOTPVC: UIViewController, UITextFieldDelegate{
         setupResendButton()
 
         Label1.text = "We have sent a 6 digit code to \(EmailID ?? "")"
-        emailVerification(EmailID: EmailID ?? "")
+        if !otpAlreadySent {
+            emailVerification(EmailID: EmailID ?? "")
+        }
         ResendOTP.tintColor = .appBackground
        // homeBtn.tintColor = .appPrimary
         
@@ -333,11 +338,23 @@ class EmailOTPVC: UIViewController, UITextFieldDelegate{
                         
                         
                     default:
-                        print("Unhandled error code: \(errorCode)")
+                        // Send/Resend failed → show server message (stay on OTP screen)
+                        print("❌ SendOTPToEmailClient error \(errorCode): \(jsonResponse)")
+                        DispatchQueue.main.async {
+                            self.showAlert(message: self.emailOTPErrorMessage(jsonResponse))
+                        }
+                    }
+                } else {
+                    print("❌ SendOTPToEmailClient response has no ErrorCode: \(jsonResponse)")
+                    DispatchQueue.main.async {
+                        self.showAlert(message: self.emailOTPErrorMessage(jsonResponse))
                     }
                 }
             case .failure(let error):
                 print("Login API call failed: \(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.showAlert(message: "Unable to send OTP. Please check your internet connection and try again.")
+                }
             }
         }
     }
@@ -399,7 +416,8 @@ class EmailOTPVC: UIViewController, UITextFieldDelegate{
             "EmailRelation":"SELF",
             "MobileRelation":"SELF",
             "MobileNumber":phoneNumber,
-            "IsGoogleEmail": "N"
+            "IsGoogleEmail": "N",
+            "Source": "Mobile"
         ]
         
         for (key, value) in parameters {
@@ -472,6 +490,24 @@ class EmailOTPVC: UIViewController, UITextFieldDelegate{
         let alert = UIAlertController(title: "Alert", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default, handler: nil))
         self.present(alert, animated: true, completion: nil)
+    }
+
+    /// Server's ErrorMessage, or a default text when it is missing
+    func emailOTPErrorMessage(_ json: [String: Any]) -> String {
+        if let msg = (json["ErrorMessage"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !msg.isEmpty, msg.lowercased() != "null" {
+            return msg
+        }
+        return "Unable to send OTP. Please try again."
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // OTP was sent by EmailIdVC → show the same "sent" message once, now that the screen is visible
+        if otpAlreadySent && !didShowSentMessage {
+            didShowSentMessage = true
+            showTemporaryAlert(message: "OTP sent successfully")
+        }
     }
     func showTemporaryAlert(message: String) {
         let alert = UIAlertController(title: "Alert", message: message, preferredStyle: .alert)

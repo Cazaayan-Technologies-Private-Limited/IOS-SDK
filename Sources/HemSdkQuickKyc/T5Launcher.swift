@@ -54,14 +54,13 @@ public class T5Launcher {
     
     // MARK: - Environment
     
-    // Change this before building the SDK.
-    // UAT:
-//    private static let environment: SDKEnvironment = .uat
+    /// Server used by the SDK (default: UAT).
+    /// The host app can set it once before calling `show(...)`:
+    ///     T5Launcher.environment = .live
+    nonisolated(unsafe) public static var environment: SDKEnvironment = .live
 
-    // For LIVE SDK, change to:
-     private static let environment: SDKEnvironment = .live
-
-    static let baseURL: String = environment.baseURL
+    /// Base API URL of the selected environment (always follows `environment`)
+    public static var baseURL: String { environment.baseURL }
 
     // MARK: - SDK Close Callback
     

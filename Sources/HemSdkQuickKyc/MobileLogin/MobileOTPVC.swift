@@ -504,7 +504,8 @@ extension MobileOTPVC{
             "ReferEarnClientId": "",
             "IPAddress": "1",
             "SessionId": "",
-            "IsGoogleEmail": "N"
+            "IsGoogleEmail": "N",
+            "Source": "Mobile"
         ]
         
         // Iterate through the dictionary and replace empty strings with nil
@@ -823,7 +824,7 @@ extension MobileOTPVC{
                                 return
                             }
                             
-                            if let bankStatus = jsonResponse["BankDpTradStatus"] as? String, bankStatus == "PAGE PENDING" {
+                            if shouldOpenBankStep(jsonResponse) {
                                 DispatchQueue.main.async {
                                     let storyboard = UIStoryboard(name: "Bank", bundle: Bundle.module)
                                     let vc = storyboard.instantiateViewController(identifier: "UPIVC") as! UPIVC
@@ -1221,4 +1222,36 @@ extension MobileOTPVC{
         return Int32(bitPattern: value)
     }
     
+}
+
+/// Bank step is still open when:
+/// - BankDpTradStatus is "PAGE PENDING" (bank not entered yet), or
+/// - BankDpTradStatus is "REJECTED" (penny drop failed, same account kept) and
+///   CAMS is enabled (ISCAMS = "Y"), consent is not completed (IsConsentSubmitted = "N")
+///   and CAMS was tried less than 2 times (CAMSClickCount < 2; empty counts as 0).
+fileprivate func shouldOpenBankStep(_ json: [String: Any]) -> Bool {
+    let bankStatus = ((json["BankDpTradStatus"] as? String) ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+    if bankStatus == "PAGE PENDING" { return true }
+
+    let isCams = ((json["ISCAMS"] as? String) ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+    let consent = ((json["IsConsentSubmitted"] as? String) ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+    // CAMSClickCount may come as text ("1"), number (1) or empty ("") → empty / invalid = 0
+    let clickCount: Int
+    if let n = json["CAMSClickCount"] as? Int {
+        clickCount = n
+    } else if let text = json["CAMSClickCount"] as? String,
+              let n = Int(text.trimmingCharacters(in: .whitespaces)) {
+        clickCount = n
+    } else {
+        clickCount = 0
+    }
+
+    if bankStatus == "REJECTED" && isCams == "Y" && consent == "N" && clickCount < 2 {
+        print("➡️ Bank REJECTED + CAMS pending (ISCAMS Y, IsConsentSubmitted N, CAMSClickCount \(clickCount)) → open Bank step")
+        return true
+    }
+    if bankStatus == "REJECTED" && isCams == "Y" && consent == "N" {
+        print("⏭️ Bank REJECTED + CAMS pending but CAMSClickCount \(clickCount) ≥ 2 → skip Bank step")
+    }
+    return false
 }

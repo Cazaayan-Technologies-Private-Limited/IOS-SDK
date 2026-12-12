@@ -7,11 +7,12 @@
 
 import Foundation
 
-enum SDKEnvironment: Sendable {
+/// Server the SDK talks to. The host app can choose it with `T5Launcher.environment` before `show(...)`.
+public enum SDKEnvironment: Sendable {
     case uat
     case live
 
-    var baseURL: String {
+    public var baseURL: String {
         switch self {
         case .uat:
             return "http://uatkyc.hemsecurities.com:98/V4.0.0/api/"

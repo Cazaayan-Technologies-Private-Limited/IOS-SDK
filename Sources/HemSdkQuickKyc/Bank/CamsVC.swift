@@ -22,6 +22,9 @@ class CamsVC: UIViewController, @MainActor ReloadPageDelegate {
     var panNo: String?
     var regId: String?
     var clienttrnxid: String?
+    var consentHandle: String?          // from RequestCAMS, sent back in ValidateIsCAMSDone
+    /// Set once CAMS is Success (000000) or Rejected (111111) – stops further checks / double navigation
+    var isCamsFinished = false
     var redirectionUrl: String?
     var timer: Timer?
     var PANName: String?
@@ -163,6 +166,8 @@ class CamsVC: UIViewController, @MainActor ReloadPageDelegate {
                 "SessionId": fetchedSessionID ?? "",
                 "Token": tokenId,
                 "TxnId": clienttrnxid ?? "",
+                "clienttrnxid": clienttrnxid ?? "",
+                "consentHandle": consentHandle ?? "",
                 "Document": "INCOMEPROOF",
             ]
             
@@ -178,6 +183,10 @@ class CamsVC: UIViewController, @MainActor ReloadPageDelegate {
                 switch result {
                 case .success(let jsonResponse):
                     print("callingCams Response: \(jsonResponse)")
+                    if self.isCamsFinished {
+                        print("⏭️ CAMS already finished → late ValidateIsCAMSDone reply ignored")
+                        return
+                    }
                     if (jsonResponse["ErrorCode"] as? String) == "000000" || (jsonResponse["ErrorCode"] as? String) == "000001" {
                         self.lastPollingAlert = nil   // healthy again → allow future errors to show
                     }
@@ -185,21 +194,30 @@ class CamsVC: UIViewController, @MainActor ReloadPageDelegate {
                     if let errorCode = jsonResponse["ErrorCode"] as? String {
                         switch errorCode {
                         case "000000":
-                            if let status = jsonResponse["IsConsentSubmitted"] as? String, status.uppercased() == "Y" {
-                                    DispatchQueue.main.async {
-                                        self.timer?.invalidate()
-                                        self.timer = nil
-                                        self.navigateToNominationVC()
-                                    }
-                                }
+                            // Success → go to next screen directly (IsConsentSubmitted not required)
+                            print("✅ CAMS Success (000000) → next screen")
+                            self.isCamsFinished = true
+                            DispatchQueue.main.async {
+                                self.timer?.invalidate()
+                                self.timer = nil
+                                self.navigateToNominationVC()
+                            }
                         case "000001":
-                            if let status = jsonResponse["IsConsentSubmitted"] as? String, status.uppercased() == "Y" {
-                                    DispatchQueue.main.async {
-                                        self.timer?.invalidate()
-                                        self.timer = nil
-                                        self.navigateToNominationVC()
-                                    }
-                                }
+                            // Pending → keep checking every 10s, no navigation, no alert
+                            print("⏳ CAMS Pending (000001) → keep checking")
+                        case "111111":
+                            // Rejected → stop checking, show message, then go to next screen as on success
+                            print("❌ CAMS Rejected (111111): \(jsonResponse)")
+                            self.isCamsFinished = true
+                            // Static message (server message is not shown)
+                            let message = "Your bank statement could not be fetched through Account Aggregator. Please upload your supporting document manually to proceed with your application."
+                            DispatchQueue.main.async {
+                                self.timer?.invalidate()
+                                self.timer = nil
+                                self.showBankAlert(title: "Alert", message: message, onOK: {
+                                    self.navigateToNominationVC()
+                                })
+                            }
                         case "999992":
                             // Expired token while polling → regenerate silently, next tick retries
                             CoreDataHelper.deleteAllTokens(entityName: "TokenMobile")

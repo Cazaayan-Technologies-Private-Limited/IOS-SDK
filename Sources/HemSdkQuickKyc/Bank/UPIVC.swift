@@ -7,6 +7,18 @@
 
 import UIKit
 
+/// Bank values taken from the RPD 000002 response (plain strings → safe to pass into @Sendable closures)
+struct RPDBankDetails: Sendable {
+    let bankName: String
+    let micrCode: String
+    let ifscCode: String
+    let branchName: String
+    let bankBranchAddress: String
+    let isPennyDrop: String
+    let upiId: String
+    let bankAccountNumber: String
+}
+
 class UPIVC: UIViewController {
     
     @IBOutlet weak var gpayView: UIView!
@@ -41,6 +53,18 @@ class UPIVC: UIViewController {
     var PANName: String?
     var EmailId: String?
     var clienttrnxid: String?
+    /// ISCAMS from the last GetActiveApplicationCL (used after RPD name-mismatch save)
+    var isCAMSFlag: String?
+
+    // ⚠️ TEMPORARY DEBUG – set to false (or remove) before release.
+    // Shows a "DEBUG" popup with what happened after RPD 000002 → Proceed (for real-device testing without Xcode).
+    private let rpdDebugPopup = false
+    private var rpdDebugLines: [String] = []
+    private var rpdDebugAwaitingRefresh = false
+
+    /// true after RPD name-mismatch → Proceed → save 000000: the next GetActiveApplicationCL result
+    /// continues automatically (open CAMS if needed, otherwise Personal Info) – no extra button tap.
+    private var autoContinueAfterMismatch = false
     
     /// Set to "Rejection" when opened from RejectionVC (Bank Details → RECTIFY)
     var rejection: String?
@@ -49,6 +73,13 @@ class UPIVC: UIViewController {
     
     /// true while ValidateIsReversePennyDropDone is running (prevents a double call)
     private var isValidatingRPD = false
+
+    /// RPD "not ready yet" (ValidateIsReversePennyDropDone → 000001): check again every 5 s, up to 6 times
+    private var rpdPendingAttempts = 0
+    private let rpdPendingMaxAttempts = 6
+    private let rpdPendingDelay: TimeInterval = 5
+    /// true while waiting for the next automatic re-check (prevents a double call on app return)
+    private var isRPDRecheckScheduled = false
     
     /// Message shown when the ₹1 UPI verification (reverse penny drop) did not succeed
     private let rpdFailedMessage = "Bank verification through UPI was not successful. Please try again, or choose \"Add Bank Manually\" to continue."
@@ -141,6 +172,10 @@ class UPIVC: UIViewController {
         if let upiLink = upiLink, !upiLink.isEmpty {
             guard !isValidatingRPD else {
                 print("⏳ RPD validation already running – skipped")
+                return
+            }
+            guard !isRPDRecheckScheduled else {
+                print("⏳ RPD re-check already scheduled – skipped")
                 return
             }
             print("✅ Pending payment detected, validating...")
@@ -409,6 +444,10 @@ class UPIVC: UIViewController {
                 switch result {
                 case .success(let jsonResponse):
                     print("ValidateIsReversePennyDropDone Response: \(jsonResponse)")
+                    // Final answer (anything except 000001) → reset the "not ready yet" counter
+                    if (jsonResponse["ErrorCode"] as? String) != "000001" {
+                        self.rpdPendingAttempts = 0
+                    }
                     if let errorCode = jsonResponse["ErrorCode"] as? String {
                         switch errorCode {
                         case "000000":
@@ -427,6 +466,19 @@ class UPIVC: UIViewController {
                                    self.upiLink = nil
                                    self.SIXTHAPI(userID: self.fetchedUserId ?? "", afterRPD: true)
                                }
+                        case "000001":
+                            // Not ready yet (bank / NPCI still confirming) → check again shortly
+                            DispatchQueue.main.async {
+                                self.handleRPDPending(jsonResponse)
+                            }
+                        case "000002":
+                            // Penny drop done but name mismatch → ask user: Cancel / Proceed
+                            print("⚠️ RPD 000002 (name mismatch): \(jsonResponse)")
+                            self.upiLink = nil
+                            self.enableBankOptions()
+                            DispatchQueue.main.async {
+                                self.showRPDNameMismatchAlert(jsonResponse)
+                            }
                         default:
                             // RPD failed / not done → clear the pending link (so it is not re-checked
                             // on every app switch), re-enable the options and show the reason.
@@ -483,6 +535,7 @@ class UPIVC: UIViewController {
                         self.isDerivative = jsonResponse["IsDerivative"] as? String ?? ""
                         self.camsClickCount = jsonResponse["CAMSClickCount"] as? String ?? ""
                         let isCAMS = jsonResponse["ISCAMS"] as? String ?? ""
+                        self.isCAMSFlag = isCAMS
                         self.consent = jsonResponse["IsConsentSubmitted"] as? String
                         self.isGetDocumentsFromCAMS = jsonResponse["IsGetDocumentsFromCAMS"] as? String
                         self.isPennyDropSixth = jsonResponse["IsPennyDrop"] as? String ?? ""
@@ -496,9 +549,11 @@ class UPIVC: UIViewController {
                                 DispatchQueue.main.async {
                                     CoreDataHelper.deleteAllTokens(entityName: "TokenMobile")
                                     print("All TokenMobile entries deleted due to error code 999992")
-                                    CoreDataHelper.generateToken(decodeByteArrayToString: self.mobiledecodeArray ?? "", USERID: userID, SessionId: self.fetchedSessionID ?? "", entityName: "TokenMobile", deviceType: "W",in: self.view) { success in
+                                    // Use the loaded UserId – the userID parameter can be empty
+                                    let retryUserId = (self.fetchedUserId?.isEmpty == false) ? (self.fetchedUserId ?? userID) : userID
+                                    CoreDataHelper.generateToken(decodeByteArrayToString: self.mobiledecodeArray ?? "", USERID: retryUserId, SessionId: self.fetchedSessionID ?? "", entityName: "TokenMobile", deviceType: "W",in: self.view) { success in
                                         if success {
-                                            self.SIXTHAPI(userID: userID, afterRPD: afterRPD)
+                                            self.SIXTHAPI(userID: retryUserId, afterRPD: afterRPD)
                                         } else {
                                             self.showBankTokenError(api: #function)
                                         }
@@ -562,16 +617,58 @@ class UPIVC: UIViewController {
                                             self.showBankAlert(message: self.rpdFailedMessage + self.bankRef("RPD", "BankDpTradStatus \(bankDpTradStatus.isEmpty ? "empty" : bankDpTradStatus)"))
                                         }
                                     }
+                                    // TEMP DEBUG: result of the refresh after RPD 000002 → Proceed → save
+                                    if self.rpdDebugAwaitingRefresh {
+                                        self.rpdDebugAwaitingRefresh = false
+                                        self.rpdDebugAdd("Refresh GetActiveApplicationCL: 000000")
+                                        self.rpdDebugAdd("BankDpTradStatus: \(bankDpTradStatus.isEmpty ? "empty" : bankDpTradStatus)")
+                                        self.rpdDebugAdd("IsDerivative: \(self.isDerivative ?? "nil"), ISCAMS: \(isCAMS)")
+                                        self.rpdDebugAdd("IsConsentSubmitted: \(self.consent ?? "nil"), CAMSClickCount: \(self.camsClickCount ?? "nil")")
+                                        self.rpdDebugAdd("IsPennyDrop: \(self.isPennyDropSixth ?? "nil")")
+                                        self.rpdDebugAdd("CAMS button hidden: \(self.cams?.isHidden ?? true)")
+                                        self.rpdDebugAdd("Bottom button hidden: \(self.continueBtn.isHidden), tag: \(self.continueBtn.tag)")
+                                        if !self.autoContinueAfterMismatch {
+                                            self.rpdDebugShow()
+                                        }
+                                    }
+                                    // RPD name mismatch → Proceed → saved: continue automatically
+                                    if self.autoContinueAfterMismatch {
+                                        self.autoContinueAfterMismatch = false
+                                        let openCams = !(self.cams?.isHidden ?? true)
+                                        print("➡️ After mismatch save → \(openCams ? "open CAMS" : "Personal Info") (auto)")
+                                        self.rpdDebugAdd("Auto: \(openCams ? "open CAMS" : "Personal Info")")
+                                        self.rpdDebugShow {
+                                            if openCams {
+                                                self.redirectCams()
+                                            } else {
+                                                self.goToPersonalInfo()
+                                            }
+                                        }
+                                    }
                                 }
                                 
                             default:
+                                if self.autoContinueAfterMismatch { self.enableBankOptions() }
+                                self.autoContinueAfterMismatch = false
                                 self.showBankApiError(jsonResponse, api: "GetActiveApplicationCL")
+                                if self.rpdDebugAwaitingRefresh {
+                                    self.rpdDebugAwaitingRefresh = false
+                                    self.rpdDebugAdd("Refresh GetActiveApplicationCL error: \(errorCode)")
+                                    self.rpdDebugShow()
+                                }
                             }
                         } else {
                             self.showBankMissingCode(jsonResponse, api: "GetActiveApplicationCL")
                         }
                     case .failure(let error):
+                        if self.autoContinueAfterMismatch { self.enableBankOptions() }
+                        self.autoContinueAfterMismatch = false
                         self.showBankNetworkError(error, api: "GetActiveApplicationCL")
+                        if self.rpdDebugAwaitingRefresh {
+                            self.rpdDebugAwaitingRefresh = false
+                            self.rpdDebugAdd("Refresh GetActiveApplicationCL network error: \(error.localizedDescription)")
+                            self.rpdDebugShow()
+                        }
                     }
                 }
             }
@@ -671,6 +768,17 @@ class UPIVC: UIViewController {
                                     
                                     self.clienttrnxid = clientId
                                     print("Saved TxnId: \(clientId)")
+
+                                    // consentHandle from RequestCAMS (empty if missing, so CAMS still opens)
+                                    let consentHandle: String
+                                    if let value = jsonResponse["consentHandle"] as? String {
+                                        consentHandle = value
+                                    } else if let value = jsonResponse["consentHandle"], !(value is NSNull) {
+                                        consentHandle = "\(value)"
+                                    } else {
+                                        consentHandle = ""
+                                    }
+                                    print("Saved consentHandle: \(consentHandle.isEmpty ? "<empty>" : consentHandle)")
                                     
                                     DispatchQueue.main.async {
                                         if let vc = self.storyboard?.instantiateViewController(withIdentifier: "CamsVC") as? CamsVC {
@@ -679,6 +787,7 @@ class UPIVC: UIViewController {
                                             vc.panNo = self.panNo
                                             vc.regId = self.regId
                                             vc.clienttrnxid = clientId
+                                            vc.consentHandle = consentHandle
                                             vc.mobiledecodeArray = self.mobiledecodeArray
                                             vc.redirectionUrl = redirectionUrl
                                             vc.PANName = self.PANName
@@ -748,6 +857,287 @@ class UPIVC: UIViewController {
     private func enableBankOptions() {
         payButton.isEnabled = true
         addBankBtn.isEnabled = true
+    }
+
+    // MARK: - RPD not ready yet (ValidateIsReversePennyDropDone → 000001)
+
+    /// Keeps the pending UPI link and checks again after 5 s (max 6 times ≈ 30 s).
+    /// After that, asks the user: Check again / Cancel.
+    private func handleRPDPending(_ jsonResponse: [String: Any]) {
+        guard upiLink?.isEmpty == false else { return }   // payment flow was cancelled meanwhile
+        if rpdPendingAttempts < rpdPendingMaxAttempts {
+            rpdPendingAttempts += 1
+            print("⏳ RPD not ready yet (000001) → re-check \(rpdPendingAttempts)/\(rpdPendingMaxAttempts) in \(Int(rpdPendingDelay)) s")
+            isRPDRecheckScheduled = true
+            LoaderView.shared.startLoader(in: view, withText: "Verifying your payment, please wait...")
+            DispatchQueue.main.asyncAfter(deadline: .now() + rpdPendingDelay) { [weak self] in
+                guard let self = self, self.isRPDRecheckScheduled else { return }
+                self.isRPDRecheckScheduled = false
+                LoaderView.shared.stopLoader()
+                guard self.upiLink?.isEmpty == false, self.viewIfLoaded?.window != nil else {
+                    print("⏹️ RPD re-check skipped (screen closed or payment cleared)")
+                    return
+                }
+                self.startUpi()
+            }
+        } else {
+            print("⌛ RPD still 000001 after \(rpdPendingMaxAttempts) re-checks → ask user")
+            rpdPendingAttempts = 0
+            let alert = UIAlertController(
+                title: "Alert",
+                message: "Payment verification is taking longer than usual. Please tap Check again in a moment.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: { _ in
+                self.upiLink = nil
+                self.enableBankOptions()
+            }))
+            alert.addAction(UIAlertAction(title: "Check again", style: .default, handler: { _ in
+                self.startUpi()
+            }))
+            var presenter: UIViewController = self
+            while let next = presenter.presentedViewController { presenter = next }
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    // MARK: - RPD name mismatch (ValidateIsReversePennyDropDone → 000002)
+
+    /// Text value from a response (String / number); empty when missing or null
+    private func rpdValue(_ json: [String: Any], _ key: String) -> String {
+        guard let value = json[key], !(value is NSNull) else { return "" }
+        if let text = value as? String { return text.trimmingCharacters(in: .whitespaces) }
+        return "\(value)"
+    }
+
+    /// Alert with Cancel / Proceed. Cancel → just close. Proceed → save bank details from the response.
+    private func showRPDNameMismatchAlert(_ rpdResponse: [String: Any]) {
+        let message = bankApiMessage(rpdResponse, fallback: "Penny drop failed due to name mismatch")
+        // Read the bank values now (plain strings) – nil when account number / IFSC is missing
+        let details = makeRPDBankDetails(rpdResponse)
+
+        // TEMP DEBUG: what the RPD 000002 response contained
+        rpdDebugLines = []
+        rpdDebugAdd("RPD 000002 keys: \(rpdResponse.keys.sorted().joined(separator: ", "))")
+        rpdDebugAdd("A/c: \(rpdDebugMask(rpdValue(rpdResponse, "BankAccountNumber"))), IFSC: \(rpdValue(rpdResponse, "IFSCCode").isEmpty ? "EMPTY" : rpdValue(rpdResponse, "IFSCCode"))")
+        rpdDebugAdd("IsPennyDrop: \(rpdValue(rpdResponse, "IsPennyDrop").isEmpty ? "EMPTY" : rpdValue(rpdResponse, "IsPennyDrop"))")
+
+        let alert = UIAlertController(title: "Alert", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: nil))
+        alert.addAction(UIAlertAction(title: "Proceed", style: .default, handler: { _ in
+            // Block Pay / Add Bank Manually while saving (errors re-enable them)
+            self.payButton.isEnabled = false
+            self.addBankBtn.isEnabled = false
+            // Wait until this alert has fully closed – otherwise the next alert can be silently dropped by iOS
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.proceedAfterRPDNameMismatch(details)
+            }
+        }))
+        // If another alert is already on screen, show this one on top of it
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        presenter.present(alert, animated: true)
+    }
+
+    /// Bank values from the RPD 000002 response (same key names as SaveTradingBankDPClientData).
+    /// Returns nil when BankAccountNumber or IFSCCode is missing.
+    private func makeRPDBankDetails(_ rpdResponse: [String: Any]) -> RPDBankDetails? {
+        let accountNumber = rpdValue(rpdResponse, "BankAccountNumber")
+        let ifsc = rpdValue(rpdResponse, "IFSCCode")
+        guard !accountNumber.isEmpty, !ifsc.isEmpty else { return nil }
+
+        let branchName = rpdValue(rpdResponse, "BranchName")
+        var branchAddress = rpdValue(rpdResponse, "BankBranchAddress")
+        if branchAddress.isEmpty { branchAddress = branchName }
+        var isPennyDrop = rpdValue(rpdResponse, "IsPennyDrop")
+        if isPennyDrop.isEmpty { isPennyDrop = "N" }
+
+        return RPDBankDetails(
+            bankName: rpdValue(rpdResponse, "BankName"),
+            micrCode: rpdValue(rpdResponse, "MICRCode"),
+            ifscCode: ifsc,
+            branchName: branchName,
+            bankBranchAddress: branchAddress,
+            isPennyDrop: isPennyDrop,
+            upiId: { let v = rpdValue(rpdResponse, "UPIID"); return v.isEmpty ? rpdValue(rpdResponse, "UPI_ID") : v }(),
+            bankAccountNumber: accountNumber
+        )
+    }
+
+    /// Safety check, then call SaveTradingBankDPClientData with the bank details from the RPD response
+    private func proceedAfterRPDNameMismatch(_ details: RPDBankDetails?) {
+        guard let details = details else {
+            print("❌ RPD 000002 response has no BankAccountNumber / IFSCCode → not calling SaveTradingBankDPClientData")
+            enableBankOptions()
+            showBankAlert(message: "Bank details not received. Please add your bank details manually." + bankRef("ValidateIsReversePennyDropDone", "000002 bank details"))
+            rpdDebugAdd("Path: DETAILS MISSING → save NOT called")
+            rpdDebugShow()
+            return
+        }
+        saveBankDetailsFromRPD(details)
+    }
+
+    /// Same API / keys as BankVC (Add Bank Manually), values taken from the RPD 000002 response
+    private func saveBankDetailsFromRPD(_ details: RPDBankDetails) {
+        CoreDataHelper.fetchAndRemoveFirstToken(entityName: "TokenMobile") { tokenId in
+            guard let tokenId = tokenId else {
+                CoreDataHelper.generateToken(
+                    decodeByteArrayToString: self.mobiledecodeArray ?? "",
+                    USERID: self.fetchedUserId ?? "",
+                    SessionId: self.fetchedSessionID ?? "",
+                    entityName: "TokenMobile", deviceType: "W", in: self.view
+                ) { success in
+                    if success {
+                        self.saveBankDetailsFromRPD(details)
+                    } else {
+                        self.enableBankOptions()
+                        self.showBankTokenError(api: "SaveTradingBankDPClientData (RPD)")
+                    }
+                }
+                return
+            }
+
+            let savedPAN = UserDefaults.standard.string(forKey: "PanNo")
+            let savedRegId = UserDefaults.standard.string(forKey: "RegId")
+            let finalPAN: String = (self.panNo?.isEmpty == false ? self.panNo : savedPAN) ?? ""
+            let finalRegId: String = (self.regId?.isEmpty == false ? self.regId : savedRegId) ?? ""
+
+            let parameters: [String: Any] = [
+                "BankName": details.bankName,
+                "MICRCode": details.micrCode,
+                "BrokeragePlanEquityName": "",
+                "IFSCCode": details.ifscCode,
+                "PanNo": finalPAN,
+                "PinCode": "",
+                "BankBranchAddress": details.bankBranchAddress,
+                "IsPennyDrop": details.isPennyDrop,
+                "UserId": self.fetchedUserId ?? "",
+                "UPI_ID": details.upiId,
+                "DPScheme": "",
+                "BranchName": details.branchName,
+                "TokenId": tokenId,
+                "BrokeragePlanCommodityName": "",
+                "RegId": finalRegId,
+                "BankAccountNumber": details.bankAccountNumber,
+                "IsReversePennyDrop": "Y"          // Y = saved from UPI (RPD name mismatch → Proceed)
+            ]
+            print("📤 SaveTradingBankDPClientData (after RPD 000002): \(parameters)")
+            self.rpdDebugAdd("Path: SAVE called (IsPennyDrop \(details.isPennyDrop), UPI_ID \(details.upiId.isEmpty ? "empty" : details.upiId))")
+
+            apiCall(url: "Client/SaveTradingBankDPClientData", method: "POST", parameters: parameters, view: self.view, loaderText: "We are saving your Bank Details, kindly wait...") { result in
+                switch result {
+                case .success(let jsonResponse):
+                    print("SaveTradingBankDPClientData (RPD) Response: \(jsonResponse)")
+                    self.rpdDebugAdd("Save response: \(jsonResponse["ErrorCode"] as? String ?? "NO CODE") – \(jsonResponse["ErrorMessage"] as? String ?? "nil")")
+                    guard let errorCode = jsonResponse["ErrorCode"] as? String else {
+                        self.enableBankOptions()
+                        self.showBankMissingCode(jsonResponse, api: "SaveTradingBankDPClientData")
+                        self.rpdDebugShow()
+                        return
+                    }
+                    if errorCode != "000000" && errorCode != "999992" {
+                        // shown after the normal error alert below
+                        DispatchQueue.main.async { self.rpdDebugShow() }
+                    }
+                    switch errorCode {
+                    case "000000":
+                        DispatchQueue.main.async {
+                            self.afterRPDBankSaved()
+                        }
+                    case "999992":
+                        DispatchQueue.main.async {
+                            CoreDataHelper.deleteAllTokens(entityName: "TokenMobile")
+                            CoreDataHelper.generateToken(decodeByteArrayToString: self.mobiledecodeArray ?? "", USERID: self.fetchedUserId ?? "", SessionId: self.fetchedSessionID ?? "", entityName: "TokenMobile", deviceType: "W", in: self.view) { success in
+                                if success {
+                                    self.saveBankDetailsFromRPD(details)
+                                } else {
+                                    self.enableBankOptions()
+                        self.showBankTokenError(api: "SaveTradingBankDPClientData (RPD)")
+                                }
+                            }
+                        }
+                    case "531009":
+                        // Same as Add Bank Manually: message, then back to Rejection if in that flow
+                        self.enableBankOptions()
+                        self.showBankAlert(title: "Message", message: self.bankApiMessage(jsonResponse) + self.bankRef("SaveTradingBankDPClientData", "531009")) {
+                            if self.isRejectionFlow {
+                                self.popToRejectionScreen()
+                            }
+                        }
+                    default:
+                        // 000002 / 904000 / others → show message, stay here with options enabled
+                        self.enableBankOptions()
+                        self.showBankApiError(jsonResponse, api: "SaveTradingBankDPClientData",
+                                              fallback: "We could not save your bank details. Please try again.")
+                    }
+                case .failure(let error):
+                    self.enableBankOptions()
+                    self.showBankNetworkError(error, api: "SaveTradingBankDPClientData")
+                    self.rpdDebugAdd("Save network error: \(error.localizedDescription)")
+                    self.rpdDebugShow()
+                }
+            }
+        }
+    }
+
+    /// Same rules as BankVC after SaveTradingBankDPClientData 000000
+    private func afterRPDBankSaved() {
+        print("✅ Bank saved after RPD name mismatch → ISCAMS: \(isCAMSFlag ?? "nil"), IsDerivative: \(isDerivative ?? "nil"), rejection: \(isRejectionFlow)")
+        rpdDebugAdd("Before save → ISCAMS: \(isCAMSFlag ?? "nil"), IsDerivative: \(isDerivative ?? "nil"), Rejection: \(isRejectionFlow)")
+        if isRejectionFlow {
+            rpdDebugAdd("Decision: back to Rejection")
+            rpdDebugShow {
+                self.delegate?.reloadPageData()
+                self.popToRejectionScreen()
+            }
+            return
+        }
+        if (isCAMSFlag ?? "").uppercased() == "N" || (isDerivative ?? "").uppercased() == "N" {
+            rpdDebugAdd("Decision: Personal Info")
+            rpdDebugShow {
+                self.goToPersonalInfo()
+            }
+            return
+        }
+        // Derivative Y → refresh status (shows CAMS button / Continue as per existing rules)
+        // Derivative Y → refresh status, then automatically open CAMS (if needed) or go to Personal Info
+        rpdDebugAdd("Decision: refresh → auto CAMS / Personal Info (Derivative Y)")
+        rpdDebugAwaitingRefresh = rpdDebugPopup
+        autoContinueAfterMismatch = true
+        SIXTHAPI(userID: fetchedUserId ?? "")
+    }
+
+    // MARK: - ⚠️ TEMP DEBUG helpers (remove with rpdDebugPopup)
+    private func rpdDebugAdd(_ line: String) {
+        print("🐞 [RPD DEBUG] \(line)")
+        if rpdDebugPopup { rpdDebugLines.append(line) }
+    }
+
+    private func rpdDebugMask(_ text: String) -> String {
+        if text.isEmpty { return "EMPTY" }
+        return text.count > 4 ? "XXXX" + String(text.suffix(4)) : text
+    }
+
+    /// Shows the collected debug lines (if enabled), then runs `then` after OK
+    private func rpdDebugShow(then: (@MainActor @Sendable () -> Void)? = nil) {
+        guard rpdDebugPopup, !rpdDebugLines.isEmpty else { then?(); return }
+        let text = rpdDebugLines.joined(separator: "\n")
+        rpdDebugLines = []
+        let alert = UIAlertController(title: "DEBUG (temporary)", message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default, handler: { _ in then?() }))
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        presenter.present(alert, animated: true)
+    }
+
+    private func goToPersonalInfo() {
+        let storyboard = UIStoryboard(name: "OtherDetails", bundle: Bundle.module)
+        let vc = storyboard.instantiateViewController(identifier: "OtherDetailsVC") as! OtherDetailsVC
+        let savedPAN = UserDefaults.standard.string(forKey: "PanNo")
+        let regIdSaved = UserDefaults.standard.string(forKey: "RegId")
+        vc.panNo = (savedPAN?.isEmpty == false) ? savedPAN : self.panNo
+        vc.regId = (regIdSaved?.isEmpty == false) ? regIdSaved : self.regId
+        self.navigationController?.pushViewController(vc, animated: true)
     }
     
     //    func openUPIApps(upiLink: String) {

@@ -348,7 +348,8 @@ class EmailIdVC: UIViewController, @MainActor EmailOTPDelegate, UITextFieldDeleg
             "EmailRelation":"SELF",
             "MobileRelation":"SELF",
             "MobileNumber":phoneNumber,
-            "IsGoogleEmail": "Y"
+            "IsGoogleEmail": "Y",
+            "Source": "Mobile"
         ]
         
         for (key, value) in parameters {
@@ -431,9 +432,8 @@ class EmailIdVC: UIViewController, @MainActor EmailOTPDelegate, UITextFieldDeleg
             return
         }
         if isValidEmail(EmailID) {
-            // Proceed with API call if the email is valid
-            self.navigateToEmailOTP(with: EmailID)
-            //emailVerification(emailId: EmailID)
+            // Send the OTP first; open the OTP screen only when the API returns 000000
+            emailVerification(emailId: EmailID)
         } else {
             // Show alert if email is invalid
             showAlert(message: "Please enter a valid email address")
@@ -499,34 +499,59 @@ extension EmailIdVC{
         
         let emailURL = "OTPManagement/SendOTPToEmailClient"
         
-        apiCall(url: emailURL, method: "POST", parameters: parameters, view: self.view) { result in
+        apiCall(url: emailURL, method: "POST", parameters: parameters, view: self.view, loaderText: "getting OTP, please wait...") { result in
             switch result {
             case .success(let jsonResponse):
-                print("Login Response: \(jsonResponse)")
+                print("SendOTPToEmailClient Response: \(jsonResponse)")
                 
                 if let errorCode = jsonResponse["ErrorCode"] as? String {
                     switch errorCode {
                     case "000000":
+                        // OTP sent → open OTP screen (it will not send the OTP again)
+                        let relations = (jsonResponse["Relations"] as? [String: Any])?["list"] as? [[String: Any]]
                         DispatchQueue.main.async {
-                            self.navigateToEmailOTP(with: emailId)
+                            self.navigateToEmailOTP(with: emailId, otpAlreadySent: true, relations: relations)
                         }
                     default:
-                        print("Unhandled error code: \(errorCode)")
+                        // e.g. 900004 "Email Id already exists in Backoffice." → stay here, show message
+                        print("❌ SendOTPToEmailClient error \(errorCode): \(jsonResponse)")
+                        DispatchQueue.main.async {
+                            self.showAlert(message: self.emailOTPErrorMessage(jsonResponse))
+                        }
+                    }
+                } else {
+                    print("❌ SendOTPToEmailClient response has no ErrorCode: \(jsonResponse)")
+                    DispatchQueue.main.async {
+                        self.showAlert(message: self.emailOTPErrorMessage(jsonResponse))
                     }
                 }
             case .failure(let error):
-                print("Login API call failed: \(error.localizedDescription)")
+                print("SendOTPToEmailClient call failed: \(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.showAlert(message: "Unable to send OTP. Please check your internet connection and try again.")
+                }
             }
         }
     }
+
+    /// Server's ErrorMessage, or a default text when it is missing
+    func emailOTPErrorMessage(_ json: [String: Any]) -> String {
+        if let msg = (json["ErrorMessage"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !msg.isEmpty, msg.lowercased() != "null" {
+            return msg
+        }
+        return "Unable to send OTP. Please try again."
+    }
     
-    func navigateToEmailOTP(with emailId: String) {
+    func navigateToEmailOTP(with emailId: String, otpAlreadySent: Bool = false, relations: [[String: Any]]? = nil) {
         if let vc = storyboard?.instantiateViewController(withIdentifier: "EmailOTPVC") as? EmailOTPVC {
             vc.EmailID = emailId
             vc.userId = userId
             vc.sessionID = sessionID
             vc.phoneNumber = phoneNumber
             vc.mobileRelation = mobileRelation
+            vc.otpAlreadySent = otpAlreadySent
+            if let relations = relations { vc.relations = relations }
             navigationController?.pushViewController(vc, animated: true)
         }
     }

@@ -105,7 +105,8 @@ class BankVC: UIViewController, UITextFieldDelegate, @MainActor ReloadPageDelega
         connectToCams.layer.cornerRadius = 10
         //connectToCams.isHidden = true
         
-        SIXTHAPI(userID: fetchedUserId ?? "")
+        // SIXTHAPI now starts from fetchUserId() once UserId is loaded
+        // (earlier it ran here with an empty UserId, racing ValidateToken for a new token batch)
         upiIDBtn.backgroundColor = .documentBackground
         upiIDBtn.isHidden = true
         
@@ -154,6 +155,33 @@ class BankVC: UIViewController, UITextFieldDelegate, @MainActor ReloadPageDelega
     //        }
     //    }
     
+    /// Runs SIXTHAPI + ValidateToken on screen open.
+    /// If no tokens are saved, generate ONE batch first, so both calls use the same (valid) batch.
+    private func startInitialCalls() {
+        if CoreDataHelper.areTokensAvailable(entityName: "TokenMobile") {
+            runInitialCalls()
+        } else {
+            print("No tokens on BankVC open → generating one batch before SIXTHAPI + ValidateToken")
+            CoreDataHelper.generateToken(
+                decodeByteArrayToString: self.mobiledecodeArray ?? "",
+                USERID: self.fetchedUserId ?? "",
+                SessionId: self.fetchedSessionID ?? "",
+                entityName: "TokenMobile", deviceType: "W", in: self.view
+            ) { success in
+                if success {
+                    self.runInitialCalls()
+                } else {
+                    self.showBankTokenError(api: "BankVC open")
+                }
+            }
+        }
+    }
+
+    private func runInitialCalls() {
+        SIXTHAPI(userID: fetchedUserId ?? "")
+        ValidateToken()
+    }
+
     private func fetchUserId() {
         CoreDataHelper.fetchUserId(entityName: "MobileUser") { [weak self] userId, sessionID , decodeByteArrayString in
             guard let self = self else { return }
@@ -163,7 +191,7 @@ class BankVC: UIViewController, UITextFieldDelegate, @MainActor ReloadPageDelega
                 self.fetchedSessionID = sessionID
                 self.mobiledecodeArray = decodeByteArrayString
                 print("UserID: \(userId), SessionID: \(sessionID)")
-                self.ValidateToken()
+                self.startInitialCalls()
             } else {
                 print("No UserID or SessionID found.")
                 self.showBankAlert(message: "Your session details could not be found. Please log in again." + self.bankRef("BankVC", "Session"))
@@ -484,7 +512,8 @@ extension BankVC{
                 "TokenId": tokenId,
                 "BrokeragePlanCommodityName": "",
                 "RegId": regId,
-                "BankAccountNumber": accountnumber
+                "BankAccountNumber": accountnumber,
+                "IsReversePennyDrop": "N"          // N = saved from Bank Details (Add Bank Manually)
             ]
             print(parameters)
             let Url = "Client/SaveTradingBankDPClientData"
@@ -702,10 +731,12 @@ extension BankVC{
                                 print("All TokenMobile entries deleted due to error code 999992")
                                 
                                 // Regenerate tokens
-                                CoreDataHelper.generateToken(decodeByteArrayToString: self.mobiledecodeArray ?? "", USERID: userID, SessionId: self.fetchedSessionID ?? "", entityName: "TokenMobile", deviceType: "W",in: self.view) { success in
+                                // Use the loaded UserId – the userID parameter can be empty
+                                let retryUserId = (self.fetchedUserId?.isEmpty == false) ? (self.fetchedUserId ?? userID) : userID
+                                CoreDataHelper.generateToken(decodeByteArrayToString: self.mobiledecodeArray ?? "", USERID: retryUserId, SessionId: self.fetchedSessionID ?? "", entityName: "TokenMobile", deviceType: "W",in: self.view) { success in
                                     if success {
                                         // Retry SIXTHAPI after token regeneration
-                                        self.SIXTHAPI(userID: userID)
+                                        self.SIXTHAPI(userID: retryUserId)
                                     } else {
                                         self.showBankTokenError(api: #function)
                                     }
@@ -888,6 +919,17 @@ extension BankVC{
                                 
                                 self.clienttrnxid = clientId
                                 print("Saved TxnId: \(clientId)")
+
+                                // consentHandle from RequestCAMS (empty if missing, so CAMS still opens)
+                                let consentHandle: String
+                                if let value = jsonResponse["consentHandle"] as? String {
+                                    consentHandle = value
+                                } else if let value = jsonResponse["consentHandle"], !(value is NSNull) {
+                                    consentHandle = "\(value)"
+                                } else {
+                                    consentHandle = ""
+                                }
+                                print("Saved consentHandle: \(consentHandle.isEmpty ? "<empty>" : consentHandle)")
                                 
                                 DispatchQueue.main.async {
                                     if let vc = self.storyboard?.instantiateViewController(withIdentifier: "CamsVC") as? CamsVC {
@@ -896,6 +938,7 @@ extension BankVC{
                                         vc.panNo = self.panNo
                                         vc.regId = self.regId
                                         vc.clienttrnxid = clientId
+                                        vc.consentHandle = consentHandle
                                         vc.mobiledecodeArray = self.mobiledecodeArray
                                         vc.redirectionUrl = redirectionUrl
                                         vc.PANName = self.PANName
