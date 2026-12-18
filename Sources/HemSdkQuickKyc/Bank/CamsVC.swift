@@ -70,9 +70,50 @@ class CamsVC: UIViewController, @MainActor ReloadPageDelegate {
         }
     }
     
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // CAMS page opens the keyboard by itself → make sure the OTP boxes are visible above it
+        NotificationCenter.default.addObserver(self, selector: #selector(camsKeyboardDidShow),
+                                               name: UIResponder.keyboardDidShowNotification, object: nil)
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         timer?.invalidate()
+        NotificationCenter.default.removeObserver(self, name: UIResponder.keyboardDidShowNotification, object: nil)
+    }
+
+    /// Scroll-only: moves the focused field (CAMS OTP boxes) into the visible centre.
+    /// Does not type, click or change anything on the page; if it fails, nothing happens.
+    @objc private func camsKeyboardDidShow() {
+        scrollFocusedFieldIntoView()
+        // run once more after the page has finished re-laying out for the keyboard
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.scrollFocusedFieldIntoView()
+        }
+    }
+
+    private func scrollFocusedFieldIntoView() {
+        guard let webView = camsWebView else { return }
+        let script = """
+        (function() {
+            var el = document.activeElement;
+            if (!el || el === document.body) { return 'no focus'; }
+            var target = el;
+            var r = el.getBoundingClientRect();
+            // OTP pages often use a tiny / hidden input – scroll its visible container instead
+            if ((r.width < 4 || r.height < 4) && el.parentElement) { target = el.parentElement; }
+            target.scrollIntoView({ block: 'center', inline: 'nearest' });
+            return 'scrolled';
+        })();
+        """
+        webView.evaluateJavaScript(script) { result, error in
+            if let error = error {
+                print("CAMS keyboard scroll skipped: \(error.localizedDescription)")
+            } else {
+                print("CAMS keyboard scroll: \(result ?? "")")
+            }
+        }
     }
     
     func ValidateToken(){

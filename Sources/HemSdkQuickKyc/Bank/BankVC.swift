@@ -73,6 +73,9 @@ class BankVC: UIViewController, UITextFieldDelegate, @MainActor ReloadPageDelega
         
         AccountNumberTF.addTarget(self, action: #selector(textFieldDidChange(_:)), for: .editingChanged)
         ConfirmAccountNumberTF.addTarget(self, action: #selector(textFieldDidChange(_:)), for: .editingChanged)
+        // When the user leaves either account field (e.g. taps IFSC), a shorter Confirm number is also a mismatch
+        AccountNumberTF.addTarget(self, action: #selector(accountFieldDidEndEditing), for: .editingDidEnd)
+        ConfirmAccountNumberTF.addTarget(self, action: #selector(accountFieldDidEndEditing), for: .editingDidEnd)
         IFSCTF.addTarget(self, action: #selector(textFieldDidChange(_:)), for: .editingChanged)
         
         navigationItem.hidesBackButton = true
@@ -332,7 +335,7 @@ class BankVC: UIViewController, UITextFieldDelegate, @MainActor ReloadPageDelega
             }
             
             let currentText = (textField.text as NSString?)?.replacingCharacters(in: range, with: string) ?? ""
-            return currentText.count < 18 // Limit to 9 digits
+            return currentText.count <= 18 // Max 18 digits
         }
         
         // Allow alphanumeric for IFSCTF
@@ -367,7 +370,92 @@ class BankVC: UIViewController, UITextFieldDelegate, @MainActor ReloadPageDelega
         return true
     }
     
+    /// Small red text under "Confirm Account Number" (created once, on first mismatch)
+    private var accountMismatchLabel: UILabel?
+
+    /// Marks Confirm Account Number red with a message as soon as it can no longer match.
+    /// While the user is still typing the same digits (a correct beginning) nothing is shown.
+    @objc func accountFieldDidEndEditing() {
+        updateAccountLengthUI(finishedTyping: true)
+        updateAccountMatchUI(finishedTyping: true)
+    }
+
+    /// Small red text under "Bank Account Number" (created once, when first needed)
+    private var accountLengthLabel: UILabel?
+
+    /// Bank Account Number must have at least 9 digits.
+    /// Shown when the user leaves the field with 1–8 digits; cleared as soon as it reaches 9 (or is emptied).
+    func updateAccountLengthUI(finishedTyping: Bool = false) {
+        let count = (AccountNumberTF.text ?? "").count
+        let tooShort = count > 0 && count < 9
+        let showError: Bool
+        if finishedTyping {
+            showError = tooShort
+        } else {
+            // while typing: never add the error, only clear it once fixed
+            showError = tooShort && !(accountLengthLabel?.isHidden ?? true)
+        }
+
+        bankView.layer.borderColor = showError ? UIColor.systemRed.cgColor : UIColor.appBorder.cgColor
+
+        if showError && accountLengthLabel == nil, let container = bankView.superview {
+            let label = UILabel()
+            label.text = "Please enter at least 9 digits"
+            label.textColor = .systemRed
+            label.font = .systemFont(ofSize: 12)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: bankView.bottomAnchor, constant: 4),
+                label.leadingAnchor.constraint(equalTo: bankView.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: bankView.trailingAnchor)
+            ])
+            accountLengthLabel = label
+        }
+        accountLengthLabel?.isHidden = !showError
+    }
+
+    /// finishedTyping = true when the user has left the field: then any difference (also a shorter number) is a mismatch.
+    func updateAccountMatchUI(finishedTyping: Bool = false) {
+        let account = AccountNumberTF.text ?? ""
+        let confirm = ConfirmAccountNumberTF.text ?? ""
+
+        let isMismatch: Bool
+        if confirm.isEmpty {
+            isMismatch = false                              // nothing typed yet
+        } else if finishedTyping {
+            isMismatch = confirm != account                 // left the field → must match exactly
+        } else if confirm.count < account.count {
+            isMismatch = !account.hasPrefix(confirm)        // still typing: only flag digits that already differ
+        } else {
+            isMismatch = confirm != account                 // full length (or longer) but not equal
+        }
+
+        confirmView.layer.borderColor = isMismatch ? UIColor.systemRed.cgColor : UIColor.appBorder.cgColor
+
+        if isMismatch && accountMismatchLabel == nil, let container = confirmView.superview {
+            let label = UILabel()
+            label.text = "Account numbers do not match"
+            label.textColor = .systemRed
+            label.font = .systemFont(ofSize: 12)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: confirmView.bottomAnchor, constant: 4),
+                label.leadingAnchor.constraint(equalTo: confirmView.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: confirmView.trailingAnchor)
+            ])
+            accountMismatchLabel = label
+        }
+        accountMismatchLabel?.isHidden = !isMismatch
+    }
+
     @objc func textFieldDidChange(_ textField: UITextField) {
+        // Live check: Account Number vs Confirm Account Number
+        if textField == AccountNumberTF || textField == ConfirmAccountNumberTF {
+            if textField == AccountNumberTF { updateAccountLengthUI() }
+            updateAccountMatchUI()
+        }
         
         // ✅ Convert IFSC to uppercase automatically
         if textField == IFSCTF {
@@ -1041,6 +1129,7 @@ extension BankVC{
                 
                 AccountNumberTF.text = accountNumber
                 ConfirmAccountNumberTF.text = accountNumber
+                updateAccountMatchUI()
                 
                 SubmitBtn.isEnabled = true
                 IFSCTF.isEnabled = true

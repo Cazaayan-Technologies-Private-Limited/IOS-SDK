@@ -209,6 +209,11 @@ class DocumentVC: UIViewController, UIImagePickerControllerDelegate,
     /// Upload / Verify visibility saved when the Income Proof box is closed
     var savedIncomeUploadHidden = true
     var savedIncomeVerifyHidden = true
+    // What was on screen before a box was collapsed (restored when it opens again)
+    var savedIncomeStatusHidden = true
+    var savedBankUploadHidden = true
+    var savedBankVerifyHidden = true
+    var savedBankDescriptionHidden = true
     var userId: String?
     var transactionId: String?
     var selectedClientImage: UIImage?
@@ -386,6 +391,13 @@ class DocumentVC: UIViewController, UIImagePickerControllerDelegate,
     @IBOutlet weak var stackView1: UIStackView!
     override func viewDidLoad() {
         super.viewDidLoad()
+        // This screen is designed for light mode only (dark mode made fields / dropdowns black)
+        overrideUserInterfaceStyle = .light
+        // Year dropdown (below "Two PDF or maximum 5 images can be uploaded") – same box style as other fields
+        yearBtn.layer.borderWidth = 1
+        yearBtn.layer.borderColor = UIColor.appBorder.cgColor
+        yearBtn.layer.cornerRadius = 10
+        yearBtn.clipsToBounds = true
         shrinkDocumentCollectionViews()
         CoreDataHelper.fetchUserId(entityName: "MobileUser") { [weak self] userId, sessionID , decodeByteArrayString in
             guard let self = self else { return }
@@ -724,6 +736,12 @@ class DocumentVC: UIViewController, UIImagePickerControllerDelegate,
         // Use captured image here
     }
     
+    /// Popups opened from this screen (year, document type, terms, alerts…) also stay in light mode
+    override func present(_ viewControllerToPresent: UIViewController, animated flag: Bool, completion: (() -> Void)? = nil) {
+        viewControllerToPresent.overrideUserInterfaceStyle = .light
+        super.present(viewControllerToPresent, animated: flag, completion: completion)
+    }
+
     @IBAction func incomeProofYearBtn(_ sender: UIButton) {
         if let vc = storyboard?.instantiateViewController(
             withIdentifier: "yearVC") as? yearVC
@@ -1922,15 +1940,18 @@ extension DocumentVC {
             // shows the same state (re-calculating it showed both buttons wrongly)
             savedIncomeUploadHidden = incomeProofuploadBtn.isHidden
             savedIncomeVerifyHidden = incomeProofVerifyBtn.isHidden
+            savedIncomeStatusHidden = incomeproofStatusLabel.isHidden
         }
         incomeProofExpanded.toggle()
         IncomeProof(shouldShow: incomeProofExpanded)
         if incomeProofExpanded {
             incomeProofuploadBtn.isHidden = savedIncomeUploadHidden
             incomeProofVerifyBtn.isHidden = savedIncomeVerifyHidden
+            incomeproofStatusLabel.isHidden = savedIncomeStatusHidden
         } else {
             incomeProofuploadBtn.isHidden = true   // Upload button is not part of IncomeProof()
             incomeProofVerifyBtn.isHidden = true
+            incomeproofStatusLabel.isHidden = true // remark text ("Please upload a bank statement…")
         }
     }
     
@@ -1939,7 +1960,22 @@ extension DocumentVC {
         // box is already open → the 1st tap did nothing)
         let isOpen = !(BPLabel1?.isHidden ?? true)
         sender.isSelected = !isOpen
+        if isOpen {
+            // Remember Upload / Verify / remark exactly as they are now, to show the same when reopened
+            savedBankUploadHidden = BANKPROOFBTN.isHidden
+            savedBankVerifyHidden = bankProofVerifyBtn.isHidden
+            savedBankDescriptionHidden = BPdescriptionLabel.isHidden
+        }
         BankProof(shouldShow: !isOpen)
+        if !isOpen {
+            // Restore after BankProof()'s own async updates have run
+            DispatchQueue.main.async {
+                self.BANKPROOFBTN.isHidden = self.savedBankUploadHidden
+                self.bankProofVerifyBtn.isHidden = self.savedBankVerifyHidden
+                self.BPdescriptionLabel.isHidden = self.savedBankDescriptionHidden
+                self.compactEmptyRows()
+            }
+        }
     }
     @IBAction func CurrentSignatureBtn(_ sender: UIButton) {
         // Toggle from what is on screen (was sender.isSelected, which starts "closed" while the
@@ -2135,7 +2171,7 @@ extension DocumentVC {
                 ) { success in
                     if success {
                         // Retry SIXTHAPI after token regeneration
-                        self.ViewDocumentDetails()
+                        self.ViewDocumentDetails(isSubmit: isSubmit)   // keep Submit tap after token refresh
                     } else {
                         print("Token generation failed.")
                     }
@@ -2234,7 +2270,7 @@ extension DocumentVC {
                                 ) { success in
                                     if success {
                                         // Retry SIXTHAPI after token regeneration
-                                        self.ViewDocumentDetails()
+                                        self.ViewDocumentDetails(isSubmit: isSubmit)   // keep Submit tap after token refresh
                                     } else {
                                         print("Token generation failed.")
                                     }
@@ -2335,15 +2371,17 @@ extension DocumentVC {
         // DematImage.isHidden = true
         visibleSections["DematImage"] = false
         
-        // Check for "DP_IMAGEID_Verify" field
-        if let isDpAccountNew = jsonResponse["IsDpAccountNew"] as? String,
-           isDpAccountNew == "Y"
-        {
-            DematImage.isHidden = true
-            visibleSections["DematImage"] = false
-        } else {
+        // Demat Image: show ONLY when IsDpAccountNew is "N" (existing demat account).
+        // "Y", empty, null, missing or any other value → hidden.
+        let isDpAccountNew = ((jsonResponse["IsDpAccountNew"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespaces).uppercased()
+        print("IsDpAccountNew: \(isDpAccountNew.isEmpty ? "empty" : isDpAccountNew) → Demat Image \(isDpAccountNew == "N" ? "shown" : "hidden")")
+        if isDpAccountNew == "N" {
             DematImage.isHidden = false
             visibleSections["DematImage"] = true
+        } else {
+            DematImage.isHidden = true
+            visibleSections["DematImage"] = false
         }
         
         // Check for "NOMINEE_1Images_Verify" field
@@ -5496,9 +5534,12 @@ extension DocumentVC {
             IPDocumentView.isHidden = false
         }
         
-        // Verification logic
-        if ipverify == "Y" {
+        // Verification logic (only while the box is open – verifyIP() shows the remark label)
+        if ipverify == "Y" && shouldShow {
             self.verifyIP()
+        }
+        if !shouldShow {
+            incomeproofStatusLabel.isHidden = true
         }
         //        if DerivativeImages_Verify != "0" {
         //            IPDocumentView.isHidden = false
@@ -5607,7 +5648,14 @@ extension DocumentVC {
             BPStackview2.isHidden = true
         }
         
-        self.bpcounts(shouldShow: shouldShow)
+        if shouldShow {
+            self.bpcounts(shouldShow: shouldShow)
+        } else {
+            // Collapsed: Upload / Verify buttons and remark are outside the stack views → hide them too
+            BANKPROOFBTN.isHidden = true
+            bankProofVerifyBtn.isHidden = true
+            BPdescriptionLabel.isHidden = true
+        }
         if bpImageUrls.isEmpty {
             BpCollectionView.isHidden = true
             BPDocumentView.isHidden = true
@@ -5615,7 +5663,7 @@ extension DocumentVC {
             BpCollectionView.isHidden = !shouldShow
             BPDocumentView.isHidden = !shouldShow
         }
-        if bpverify == "Y" {
+        if bpverify == "Y" && shouldShow {
             self.verifyBP()
         }
         
